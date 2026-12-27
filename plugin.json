@@ -1,8 +1,8 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
-  "name": "voice-reply",
-  "version": "0.6.2",
-  "description": "Озвучивает ответы Ивы голосовыми сообщениями в Telegram: два движка на выбор при установке — платный OpenRouter (Grok/Gemini) или бесплатный локальный Silero v5.5; кнопка 🔊 под длинными ответами, выбор голоса.",
+  "name": "iva-tts-net",
+  "version": "0.2.0",
+  "description": "Synthesize speech with Silero or OpenRouter and send authorized Telegram voice messages through Iva.",
   "extensions": {
     "sh.iva": {}
   },
@@ -10,7 +10,7 @@
     "name": "Entset"
   },
   "license": "MIT",
-  "repository": "https://github.com/Entset/iva-voice-reply",
+  "repository": "https://github.com/yakovmakovets/iva-tts-net",
   "keywords": [
     "iva",
     "tts",

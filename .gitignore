@@ -2,3 +2,12 @@ node_modules/
 dist/
 .env
 *.log
+*.key
+*.crt
+*.token
+*.pt
+*.pem
+services.json
+service.env
+site/
+__pycache__/

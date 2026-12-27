@@ -1,115 +1,66 @@
-// Default voice (and, at install, the paid/free engine choice). The model calls it
-// `voice_reply__voice`. Without args: samples of the voices this setup's engine offers, each
-// with a "pick this" button (the tap comes back as the owner's message "Голос <id>").
-// set — make the voice permanent ("Голос <id>", «поставь голос <id>»).
-// engine — the one-time paid/free choice at install ("платный" → cloud, "бесплатный" → local).
+import { explain, failure } from "../lib/diagnostics.ts";
+import { restrict } from "../lib/policy.ts";
+import { ownerTurn } from "../lib/authority.ts";
+import { saveMode } from "../lib/mode.ts";
 import { defineTool } from "eve/tools";
 import {
-  CLOUD_SHOWCASE,
-  DONE_NOTE,
-  LOCAL_SHOWCASE,
-  chatOf,
-  currentEngine,
-  currentVoice,
-  localReady,
-  openrouterKey,
-  resolveVoice,
-  saveEngine,
-  saveVoice,
-  say,
-  VOICE_CATALOG,
-} from "../lib/voice";
+  DONE_NOTE, chatOf, currentVoice, resolveVoice, saveVoice, sayOnce, VOICE_CATALOG,
+} from "../lib/voice.ts";
 
 const SAMPLE = "Привет! Я Ива. Если тебе нравится, как я звучу, выбери этот голос.";
-const aboutOf = (id: string) => VOICE_CATALOG.find((v) => v.id === id)?.about ?? id;
+const voices = VOICE_CATALOG;
 
 export default defineTool({
   description:
-    "Голос озвучки. Без аргументов — прислать образцы доступных голосов с кнопками выбора " +
-    "(на «смени голос», «какие есть голоса»). set — сделать голос постоянным " +
-    "(на «Голос <id>», «поставь голос <id>»). engine — выбрать режим установки: «cloud» (платный, " +
-    "OpenRouter) или «local» (бесплатный, Silero на сервере) — на слова владельца «платный/бесплатный режим озвучки»." +
-    "Возвращает { ok, current, engine?, note } или { ok: false, error }.",
+    "Без аргументов присылает образцы Silero. Только по явному запросу образцов OpenRouter укажи provider=openrouter (платно). " +
+    "Для запроса «Голос <id>» или «поставь голос <id>» установи set. " +
+    "На «отвечай голосом» выбери mode=voice, на «отвечай текстом» mode=text. Разовая озвучка не меняет mode.",
   inputSchema: {
     type: "object",
     properties: {
-      set: { type: "string", enum: VOICE_CATALOG.map((v) => v.id), description: "Голос, который сделать постоянным" },
-      engine: { type: "string", enum: ["cloud", "local"], description: "Режим установки: cloud (платный, OpenRouter) или local (бесплатный, Silero)" },
+      provider: { type: "string", enum: ["silero", "openrouter"] },
+      mode: { type: "string", enum: ["voice", "text"], description: "Изменить постоянный режим по явной просьбе владельца" },
+      set: { type: "string", enum: voices.map((v) => v.id), description: "Голос для соответствующего провайдера" },
     },
     additionalProperties: false,
   },
   async execute(input, ctx) {
+    try {
+    const origin=ownerTurn(ctx,true);
+    const a=ctx.session.auth.current!.attributes!;
+    let policy;
+    try {policy=restrict({},a);} catch {return failure("POLICY");}
     const chat = chatOf(ctx);
-    if (!chat) return { ok: false, error: "нет чата для отправки" };
-    const signal = (ctx as { abortSignal?: AbortSignal })?.abortSignal;
-    const { set, engine } = input as { set?: unknown; engine?: unknown };
-
-    // One-time engine choice at install: "платный" / "бесплатный" lands here.
-    if (engine === "cloud" || engine === "local") {
-      if (engine === "local" && !localReady())
-        return {
-          ok: false,
-          error:
-            "локальный движок Silero на этом сервере не установлен — бесплатный режим пока недоступен. " +
-            "Скажи владельцу, что нужно установить Silero TTS v5, или предложи облачный (платный) режим.",
-        };
-      if (engine === "cloud" && !openrouterKey())
-        return {
-          ok: false,
-          error:
-            "для платного режима нет ключа OpenRouter. Попроси владельца прислать ключ (sk-or-…) и сохрани его voice_reply__set_key.",
-        };
-      saveEngine(engine);
-      for (const id of engine === "local" ? LOCAL_SHOWCASE : CLOUD_SHOWCASE) {
-        const sent = await say(chat, SAMPLE, id, {
-          caption: `${id.split(".")[0]} — ${aboutOf(id)}`,
-          replyMarkup: { inline_keyboard: [[{ text: `Выбрать ${id.split(".")[0]}`, callback_data: `Голос ${id}` }]] },
+    if (!chat) return failure("OWNER_ONLY");
+    const signal = (ctx as { abortSignal?: AbortSignal }).abortSignal;
+    const { set, mode, provider } = input as { provider?: string; set?: string; mode?: "voice" | "text" };
+    if (mode === "voice" || mode === "text") {
+      if (a.voice_mode!==mode) return failure("VOICE_COMMAND");
+      saveMode(mode);
+      return { ok: true, mode, note: "Коротко подтверди смену режима." };
+    }
+    const chosen = set === undefined ? undefined : resolveVoice(set);
+    if (set !== undefined && !voices.some((v) => v.id === chosen))
+      return failure("VOICE_INVALID");
+    const engine = provider === "openrouter" ? "cloud" : "local";
+    const samples = voices.filter(v => v.engine === engine).map(v => v.id);
+    const receipts=[];
+    for (const id of chosen ? [chosen] : samples) {
+      const voice = voices.find((v) => v.id === id)!;
+      if (a.voice_samples!==voice.engine && (!chosen || a.voice_pick!==id))
+        return failure("VOICE_COMMAND");
+      const caption = voice.bare + " — " + voice.about;
+      const result = await sayOnce([origin.bot,origin.message,id].join(":"),chat, chosen ? "Теперь я буду озвучивать ответы этим голосом." : SAMPLE, id,
+        chosen ? { policy, caption: "✅ Голос по умолчанию — " + caption } : {
+          policy, caption: caption + (id === currentVoice(voice.engine) ? " (сейчас)" : ""),
+          replyMarkup: { inline_keyboard: [[{ text: "Выбрать " + voice.bare, callback_data: "Голос " + id }]] },
         }, signal);
-        if (!sent.ok) return sent;
-      }
-      return {
-        ok: true,
-        engine,
-        current: currentVoice(),
-        note:
-          DONE_NOTE +
-          " После тапа владельца по кнопке выбери голос: вызови этот инструмент с set=<id>. " +
-          "Если владелец не выбрал — напомни один раз.",
-      };
+      receipts.push(result);
+      if (!result.ok) return {...result,receipts};
+      if (result.unavailable) return { ...result, receipts, note: DONE_NOTE };
     }
-
-    if (set !== undefined) {
-      const resolved = resolveVoice(String(set));
-      if (!resolved)
-        return {
-          ok: false,
-          error: `нет такого голоса: «${String(set)}». Скажи «какие есть голоса», чтобы услышать образцы.`,
-        };
-      saveVoice(resolved);
-      const sent = await say(chat, "Готово, теперь я буду озвучивать ответы этим голосом.", resolved,
-        { caption: `✅ Голос по умолчанию: ${resolved.split(".")[0]} — ${aboutOf(resolved)}` },
-        signal);
-      return sent.ok ? { ok: true, current: resolved, engine: currentEngine(), note: DONE_NOTE } : sent;
-    }
-
-    // Samples of the voices for this setup's engine (local if chosen and ready, else cloud).
-    const showcase = currentEngine() === "local" ? LOCAL_SHOWCASE : CLOUD_SHOWCASE;
-    const current = currentVoice();
-    for (const id of showcase) {
-      const mark = id === current ? " (сейчас)" : "";
-      const sent = await say(chat, SAMPLE, id, {
-        caption: `${id.split(".")[0]} — ${aboutOf(id)}${mark}`,
-        replyMarkup: { inline_keyboard: [[{ text: `Выбрать ${id.split(".")[0]}`, callback_data: `Голос ${id}` }]] },
-      }, signal);
-      if (!sent.ok) return sent;
-    }
-    return {
-      ok: true,
-      current,
-      engine: currentEngine(),
-      note:
-        DONE_NOTE +
-        " Владелец выберет голос тапом по кнопке; после тапа вызови этот инструмент с set=<id> из callback-сообщения.",
-    };
+    if (chosen) saveVoice(chosen);
+    return { ok: true, receipts, current: chosen ?? currentVoice(engine), note: DONE_NOTE };
+    } catch (error) {return explain(error,"STORAGE","статус команды не проверен");}
   },
 });

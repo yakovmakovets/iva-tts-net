@@ -4,31 +4,41 @@
 // next reply — no restart. One-off phrases («Озвучь…», «Сделай ответ текстом») never
 // flip the mode: the negative lookahead keeps "ответ текстом" out of the text match.
 import { defineHook } from "eve/hooks";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { saveMode } from "../lib/mode.ts";
 
 const VOICE_RE =
   /(?:отвечай|ответы?|пиши|пишешь|говори|говоришь|озвучивай)\s+(?:со\s+мной\s+|мне\s+)?(?:только\s+)?(?:голосом|голосов[аы]|войсом)|(?:весь|всё)\s+текст\s+(?:озвучивай|голосом)|перейди\s+на\s+(?:голос|голосовые?)(?:\s+сообщения)?|включи\s+(?:голосовой\s+)?режим/i;
 const TEXT_RE =
   /(?:пиши|пишешь|отвечай|(?<!сделай\s|дай\s)ответы?)\s+(?:мне\s+)?(?:только\s+)?текст[омы]*|скажи\s+текстом|(?:выключи|отключи|останови|хватит)\s+(?:голосов[аы]|голосовой\s+режим|голосовые?(?:\s+сообщения)?)/i;
 
-const dataDir = () => join(process.env.ASSISTANT_DATA_DIR || "data", "plugin-data", "voice-reply");
-const modeFile = () => join(dataDir(), "mode");
-
-export function currentMode(): "voice" | "text" {
-  try {
-    const saved = readFileSync(modeFile(), "utf8").trim().toLowerCase();
-    if (saved === "voice" || saved === "text") return saved;
-  } catch {
-    /* no file yet — default mode */
+function isTrustedOwnerPrivateChat(ctx: unknown): boolean {
+  const owner = process.env.TELEGRAM_ALLOWED_USER_IDS?.trim() ?? "";
+  if (!/^[1-9]\d*$/.test(owner)) return false;
+  const auth = (ctx as { session?: { auth?: { initiator?: any; current?: any } } })?.session?.auth;
+  for (const p of [auth?.initiator, auth?.current]) {
+    const a = p?.attributes;
+    if (
+      p?.authenticator !== "telegram-webhook" ||
+      p.principalType !== "user" ||
+      p.principalId !== "telegram:" + owner ||
+      a?.chat_type !== "private" ||
+      a?.chat_id !== owner ||
+      a?.user_id !== owner ||
+      a?.peer_bot_id ||
+      a?.untrusted_source ||
+      (a?.iva_turn !== undefined && a.iva_turn !== "chat")
+    ) {
+      return false;
+    }
   }
-  return "text";
+  return true;
 }
 
 export default defineHook({
   events: {
-    async "message.received"(event) {
+    async "message.received"(event, ctx) {
       try {
+        if (!isTrustedOwnerPrivateChat(ctx)) return;
         const data = (event as { data?: { text?: unknown; message?: unknown } }).data;
         const text = data?.text ?? data?.message;
         if (typeof text !== "string") return;
@@ -36,11 +46,9 @@ export default defineHook({
         const saidText = TEXT_RE.test(text);
         if (voice === saidText) return; // neither or both patterns — no reliable signal
         const next = voice ? "voice" : "text";
-        if (currentMode() === next) return;
-        mkdirSync(dataDir(), { recursive: true });
-        writeFileSync(modeFile(), next + "\n");
+        saveMode(next);
       } catch (error) {
-        console.error("[voice-reply] mode watcher:", error instanceof Error ? error.message : error);
+        console.error("[iva-tts-net] mode watcher:", error instanceof Error ? error.message : error);
       }
     },
   },
